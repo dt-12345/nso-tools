@@ -51,7 +51,7 @@ public:
 private:
     static constexpr auto cPhdrCount = Segment_Count + 1; // 3 segments + dynamic
     static constexpr auto cDynamicIndex = cPhdrCount - 1;
-    static constexpr std::size_t cDynamicAlign = 8;
+    static constexpr auto cDynamicAlign = alignof(Elf64_Dyn);
 
     struct ProgBits {
         std::span<const std::uint8_t> data;
@@ -1569,7 +1569,7 @@ auto ELFBuilder::splitData(Context& ctx) -> void {
             max_offset = std::max(shdr.sh_addr + shdr.sh_size, max_offset);
         }
 
-        const auto relro_end = (max_offset + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+        const auto relro_end = AlignUp(max_offset, cSegmentAlignment);
         const auto rw_start = std::max(relro_end, ctx.header_offset + ctx.header->full_relro_end);
 
         // .rocrt.align.relroend
@@ -1613,7 +1613,7 @@ auto ELFBuilder::splitData(Context& ctx) -> void {
 auto ELFBuilder::splitBss(Context& ctx) -> void {
     if (ctx.nxo.getBssSize() > 0) {
         const auto bss_offset = ctx.header_offset + ctx.header->bss_start;
-        const auto totalBssSize = (bss_offset + ctx.nxo.getBssSize() + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment - bss_offset;
+        const auto totalBssSize = AlignUp(bss_offset + ctx.nxo.getBssSize(), cSegmentAlignment) - bss_offset;
         auto trueBssSize = ctx.nxo.getBssSize();
         if (ctx.header->bss_end > ctx.header->bss_start) {
             trueBssSize = static_cast<std::size_t>(ctx.header->bss_end - ctx.header->bss_start);
@@ -1688,19 +1688,16 @@ auto ELFBuilder::splitSections(const NXOFile& nxo) -> void {
 }
 
 auto ELFBuilder::build(const NXOFile& nxo) -> void {
-    std::size_t current_file_offset = (sizeof(mHeader) + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+    std::size_t current_file_offset = AlignUp(sizeof(mHeader), cSegmentAlignment);
     std::size_t current_virt_offset = 0;
     std::size_t current_phys_offset = 0;
     for (std::uint32_t segment = Segment_Start; segment < Segment_Count; ++segment) {
         const auto& segment_data = nxo.getSegment(segment);
-        const auto size = (segment_data.size() + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
         auto& phdr = mPhdrs[segment];
         phdr.p_type = PT_LOAD;
         phdr.p_offset = current_file_offset;
         phdr.p_vaddr = current_virt_offset;
         phdr.p_paddr = current_phys_offset;
-        phdr.p_filesz = size;
-        phdr.p_memsz = size;
         phdr.p_align = cSegmentAlignment;
         switch (segment) {
             case Segment_Text:
@@ -1709,20 +1706,25 @@ auto ELFBuilder::build(const NXOFile& nxo) -> void {
                 } else {
                     phdr.p_flags = PF_R | PF_X;
                 }
+                phdr.p_filesz = AlignUp(segment_data.size(), cSegmentAlignment);
+                phdr.p_memsz = AlignUp(segment_data.size(), cSegmentAlignment);
                 break;
             case Segment_Ro:
                 phdr.p_flags = PF_R;
+                phdr.p_filesz = AlignUp(segment_data.size(), cSegmentAlignment);
+                phdr.p_memsz = AlignUp(segment_data.size(), cSegmentAlignment);
                 break;
             case Segment_Data:
                 phdr.p_flags = PF_R | PF_W;
-                phdr.p_memsz += nxo.getBssSize();
+                phdr.p_filesz = segment_data.size();
+                phdr.p_memsz = AlignUp(segment_data.size() + nxo.getBssSize(), cSegmentAlignment);
                 break;
         }
 
         addProgBits(segment_data, cSegmentAlignment);
-        current_file_offset = current_file_offset + phdr.p_filesz;
-        current_virt_offset += size;
-        current_phys_offset += size;
+        current_file_offset += phdr.p_filesz;
+        current_virt_offset += phdr.p_memsz;
+        current_phys_offset += phdr.p_memsz;
     }
 
     const auto dynamic = nxo.findDynamicRange();
@@ -1747,9 +1749,9 @@ auto ELFBuilder::build(const NXOFile& nxo) -> void {
 
     std::size_t shdr_offset = sizeof(mHeader) + sizeof(Elf64_Phdr) * mPhdrs.size();
     for (const auto& bits : mProgBits) {
-        shdr_offset = (shdr_offset + bits.align - 1) / bits.align * bits.align + bits.data.size();
+        shdr_offset = AlignUp(shdr_offset, bits.align) + bits.data.size();
     }
-    shdr_offset = (shdr_offset + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+    shdr_offset = AlignUp(shdr_offset, cSegmentAlignment);
 
     auto& shdr = addSection(SHT_STRTAB, ".shstrtab");
     shdr.sh_flags = 0;
@@ -1762,7 +1764,7 @@ auto ELFBuilder::build(const NXOFile& nxo) -> void {
 
     shdr_offset += mSectionNames.size();
 
-    mHeader.e_shoff = (shdr_offset + 8 - 1) / 8 * 8;
+    mHeader.e_shoff = AlignUp(shdr_offset, alignof(Elf64_Shdr));
     mHeader.e_phnum = mPhdrs.size();
     mHeader.e_shnum = mShdrs.size();
     mHeader.e_shstrndx = mShdrs.size() - 1; // string table is last
@@ -1776,20 +1778,20 @@ auto ELFBuilder::write(std::string_view path) const -> void {
     file.write(reinterpret_cast<const char*>(mPhdrs.data()), mPhdrs.size() * sizeof(Elf64_Phdr));
     
     for (const auto& bits : mProgBits) {
-        file.seekp((static_cast<std::size_t>(file.tellp()) + bits.align - 1) / bits.align * bits.align);
+        file.seekp(AlignUp(static_cast<std::size_t>(file.tellp()), bits.align));
         file.write(reinterpret_cast<const char*>(bits.data.data()), bits.data.size());
     }
-    file.seekp((static_cast<std::size_t>(file.tellp()) + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment);
+    file.seekp(AlignUp(static_cast<std::size_t>(file.tellp()), cSegmentAlignment));
 
     file.write(mSectionNames.data(), mSectionNames.size());
 
-    file.seekp((static_cast<std::size_t>(file.tellp()) + 8 - 1) / 8 * 8);
+    file.seekp(AlignUp(static_cast<std::size_t>(file.tellp()), alignof(Elf64_Shdr)));
     file.write(reinterpret_cast<const char*>(mShdrs.data()), mShdrs.size() * sizeof(Elf64_Shdr));
 }
 
 auto NXOFile::saveELF(std::string_view path) -> NXOFile& {
     auto builder = ELFBuilder();
     builder.build(*this);
-    builder.write(path.empty() ? mName + ".nss" : path);
+    builder.write(path.empty() ? mName + std::string(getELFExtension()) : path);
     return *this;
 }

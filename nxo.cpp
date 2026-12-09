@@ -542,7 +542,7 @@ auto NXOFile::saveNSO(std::string_view path, const std::optional<std::string_vie
         }
 
         current_file_offset = file.tellp();
-        memory_offset += (segment_data.size() + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+        memory_offset = AlignUp(segment_data.size(), cSegmentAlignment);
     }
 
     file.seekp(0);
@@ -577,14 +577,14 @@ auto NXOFile::saveNRO(std::string_view path, const std::optional<ModuleId>& modu
 
     header->flags = getNROFlags();
     header->text_offset = getTextOffset();
-    header->text_size = (getText().size() + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+    header->text_size = AlignUp(getText().size(), cSegmentAlignment);
     header->ro_offset = getRodataOffset();
-    header->ro_size = (getRodata().size() + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+    header->ro_size = AlignUp(getRodata().size(), cSegmentAlignment);
     header->rw_offset = getDataOffset();
-    header->rw_size = (getData().size() + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+    header->rw_size = AlignUp(getData().size(), cSegmentAlignment);
     // official NROs align this size up to 0x1000 bytes
     // however, the start of .bss is *not* necessarily aligned to 0x1000 bytes so appears to be an error
-    header->bss_size = (getBssSize() + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+    header->bss_size = AlignUp(getBssSize(), cSegmentAlignment);
     header->size = getBssOffset();
     std::memcpy(header->module_id.data(), mModuleId.data(), mModuleId.size());
     header->dso_handle_offset = findDsoHandle().value_or(0);
@@ -617,7 +617,7 @@ auto NXOFile::saveNRO(std::string_view path, const std::optional<ModuleId>& modu
         file.write(reinterpret_cast<const char*>(s.data()), s.size());
 
         const auto pos = static_cast<std::size_t>(file.tellp());
-        const auto aligned = (pos + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+        const auto aligned = AlignUp(pos, cSegmentAlignment);
 
         if (aligned != 0 && pos != aligned) {
             file.seekp(aligned - 1);
@@ -842,7 +842,7 @@ auto NXOFile::findModuleIdRange() const -> std::optional<Range> {
     }
 
     const auto& rodata = getRodata();
-    std::size_t current_offset = (rodata.size() > 0x2000 ? rodata.size() - 0x2000 : 0) / alignof(Elf64_Nhdr) * alignof(Elf64_Nhdr);
+    std::size_t current_offset = AlignDown(rodata.size() > 0x2000 ? rodata.size() - 0x2000 : 0, alignof(Elf64_Nhdr));
 
     while (current_offset + sizeof(cGNUNoteMagic) < rodata.size()) {
         if (std::memcmp(rodata.data() + current_offset, cGNUNoteMagic, sizeof(cGNUNoteMagic)) == 0) {

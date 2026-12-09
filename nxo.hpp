@@ -17,6 +17,16 @@ template <typename... Ts>
     std::exit(1);
 }
 
+template <std::unsigned_integral T>
+[[gnu::always_inline, nodiscard]] inline constexpr auto AlignUp(T value, T align) -> T {
+    return (value + align - 1) / align * align;
+}
+
+template <std::unsigned_integral T>
+[[gnu::always_inline, nodiscard]] inline constexpr auto AlignDown(T value, T align) -> T {
+    return value / align * align;
+}
+
 enum SegmentType : std::uint32_t {
     Segment_Text    = 0,
     Segment_Ro      = 1,
@@ -285,11 +295,11 @@ public:
     }
 
     [[nodiscard]] auto getRodataOffset() const -> std::size_t {
-        return (getTextOffset() + getText().size() + cSegmentAlignment- 1) / cSegmentAlignment* cSegmentAlignment;
+        return AlignUp(getTextOffset() + getText().size(), cSegmentAlignment);
     }
 
     [[nodiscard]] auto getDataOffset() const -> std::size_t {
-        return (getRodataOffset() + getRodata().size() + cSegmentAlignment - 1) / cSegmentAlignment * cSegmentAlignment;
+        return AlignUp(getRodataOffset() + getRodata().size(), cSegmentAlignment);
     }
 
     [[nodiscard]] auto getBssOffset() const -> std::size_t {
@@ -344,6 +354,10 @@ public:
 
     [[nodiscard]] auto isNSO() const -> bool { return !isNRO(); }
     [[nodiscard]] auto isNRO() const -> bool;
+
+    [[nodiscard]] auto getELFExtension() const -> std::string_view {
+        return isNRO() ? ".nrs" : ".nss";
+    }
 
 private:
     auto setSegment(std::uint32_t segment, std::span<const std::uint8_t> data) -> NXOFile& {
