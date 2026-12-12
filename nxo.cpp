@@ -542,7 +542,7 @@ auto NXOFile::saveNSO(std::string_view path, const std::optional<std::string_vie
         }
 
         current_file_offset = file.tellp();
-        memory_offset = AlignUp(segment_data.size(), cSegmentAlignment);
+        memory_offset += AlignUp(segment_data.size(), cSegmentAlignment);
     }
 
     file.seekp(0);
